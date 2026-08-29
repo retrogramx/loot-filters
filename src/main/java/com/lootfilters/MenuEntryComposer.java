@@ -3,6 +3,9 @@ package com.lootfilters;
 import com.lootfilters.model.PluginTileItem;
 import lombok.AllArgsConstructor;
 import net.runelite.api.Client;
+import net.runelite.api.Constants;
+import net.runelite.api.GameObject;
+import net.runelite.api.KeyCode;
 import net.runelite.api.MenuAction;
 import net.runelite.api.MenuEntry;
 import net.runelite.api.coords.WorldPoint;
@@ -46,6 +49,131 @@ public class MenuEntryComposer {
                 ? plugin.getConfig().hiddenColor()
                 : match.getMenuTextColor();
         entry.setTarget(buildTargetText(item, entry.getTarget(), color));
+    }
+
+    /**
+     * Adds the object cutout toggle. Gated on shift because an always-present entry would put an extra row on every
+     * object menu in the game; shift is also what core's own object plugins use, so it is what players expect.
+     * <p>
+     * onClientTick early-returns while a menu is open, so nothing here gets clobbered by the sort/collapse pass.
+     */
+    public void onMenuOpened(MenuEntry[] entries) {
+        if (!plugin.getClient().isKeyPressed(KeyCode.KC_SHIFT)) {
+            return;
+        }
+
+        // anchor on Examine specifically. It sits near the bottom of the menu, which is where an out-of-band plugin
+        // action belongs- inserting next to the object's own ops puts a toggle between Fire and Pick-up, where a
+        // misclick costs you a cannonball or your cannon.
+        for (var i = 0; i < entries.length; ++i) {
+            if (entries[i].getType() != MenuAction.EXAMINE_OBJECT) {
+                continue;
+            }
+            var object = findGameObject(entries[i]);
+            if (object == null) {
+                continue;
+            }
+
+            var name = objectName(object.getId());
+            if (name.isEmpty()) {
+                continue; // nothing sensible to put in the allowlist
+            }
+            var below = plugin.isObjectCutoutEnabled(name);
+            Consumer<MenuEntry> onClick = e -> {
+                plugin.toggleObjectCutout(name);
+                plugin.addChatMessage("Item overlay will draw " + (below ? "above " : "below ") + name + ".");
+            };
+
+            plugin.getClient().getMenu().createMenuEntry(i)
+                    .setOption("[Loot Filters]: " + (below ? "Draw-Above" : "Draw-Below"))
+                    .setTarget(entries[i].getTarget())
+                    .setType(MenuAction.RUNELITE)
+                    .setWorldViewId(entries[i].getWorldViewId())
+                    .onClick(onClick);
+            return; // one toggle per menu, however many ops the object has
+        }
+    }
+
+    /**
+     * Resolves a menu entry back to the object it refers to. Ported from core's InteractHighlightPlugin, which is the
+     * world-view-aware version of the same lookup.
+     */
+    private GameObject findGameObject(MenuEntry entry) {
+        if (!isSceneObject(entry.getType())) {
+            return null;
+        }
+        var wv = plugin.getClient().getWorldView(entry.getWorldViewId());
+        if (wv == null || wv.getScene() == null) {
+            return null;
+        }
+
+        // scene params are relative to the ordinary scene, the tile array is the extended one
+        var offset = wv.isTopLevel() ? (Constants.EXTENDED_SCENE_SIZE - Constants.SCENE_SIZE) / 2 : 0;
+        var x = entry.getParam0() + offset;
+        var y = entry.getParam1() + offset;
+        var plane = wv.getPlane();
+        var tiles = wv.getScene().getExtendedTiles();
+        if (plane < 0 || plane >= tiles.length
+                || x < 0 || x >= tiles[plane].length
+                || y < 0 || y >= tiles[plane][x].length) {
+            return null; // a stale entry after a region load would otherwise throw out of a menu callback
+        }
+
+        var tile = tiles[plane][x][y];
+        if (tile == null || tile.getGameObjects() == null) {
+            return null;
+        }
+        for (var object : tile.getGameObjects()) {
+            if (object != null && objectIdEquals(object.getId(), entry.getIdentifier())) {
+                return object;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * EXAMINE_OBJECT carries the transformed id while TileObject#getId returns the base one, so a multiloc has to be
+     * resolved through its impostor before the two can be compared.
+     */
+    private boolean objectIdEquals(int baseId, int menuId) {
+        if (baseId == menuId) {
+            return true;
+        }
+        var composition = plugin.getClient().getObjectDefinition(baseId);
+        if (composition == null || composition.getImpostorIds() == null) {
+            return false; // getImpostor() throws when there are no impostor ids
+        }
+        var impostor = composition.getImpostor();
+        return impostor != null && impostor.getId() == menuId;
+    }
+
+    private String objectName(int id) {
+        var composition = plugin.getClient().getObjectDefinition(id);
+        if (composition == null) {
+            return "object";
+        }
+        if (composition.getImpostorIds() != null) {
+            var impostor = composition.getImpostor();
+            if (impostor != null) {
+                composition = impostor;
+            }
+        }
+        var name = composition.getName();
+        return name == null || name.isBlank() || name.equals("null") ? "" : name;
+    }
+
+    private static boolean isSceneObject(MenuAction type) {
+        switch (type) {
+            case GAME_OBJECT_FIRST_OPTION:
+            case GAME_OBJECT_SECOND_OPTION:
+            case GAME_OBJECT_THIRD_OPTION:
+            case GAME_OBJECT_FOURTH_OPTION:
+            case GAME_OBJECT_FIFTH_OPTION:
+            case EXAMINE_OBJECT:
+                return true;
+            default:
+                return false;
+        }
     }
 
     public void onClientTick() { // sort -> collapse

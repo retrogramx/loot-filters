@@ -57,12 +57,15 @@ public class TextUtil {
                 .replaceAll("\r", "\n");
     }
 
+    // these all trim, because a hand-typed list is written "a, b" and the padded entries would otherwise defeat
+    // both distinct() and the removal comparison- leaving an entry that can never be un-toggled.
     public static String setCsv(String csv, String value) {
         if (csv.isBlank()) {
-            return value;
+            return value.trim();
         }
         return Stream.concat(Arrays.stream(csv.split(",")), Stream.of(value))
-                .map(String::toLowerCase)
+                .map(it -> it.trim().toLowerCase())
+                .filter(it -> !it.isEmpty())
                 .distinct()
                 .collect(Collectors.joining(","));
     }
@@ -72,7 +75,9 @@ public class TextUtil {
             return "";
         }
         return Arrays.stream(csv.split(","))
-                .filter(it -> !it.equalsIgnoreCase(value))
+                .map(String::trim)
+                .filter(it -> !it.isEmpty())
+                .filter(it -> !it.equalsIgnoreCase(value.trim()))
                 .collect(Collectors.joining(","));
     }
 

@@ -331,6 +331,56 @@ public interface LootFiltersConfig extends Config {
     @Range(min = 1, max = 128)
     default int compactRenderRowLength() { return 4; }
     @ConfigItem(
+            keyName = "overlaysBelowPlayer",
+            name = "Draw overlays below player",
+            description = "Draws the item overlay underneath your player instead of on top of it.<br><br>" +
+                    "Requires the GPU plugin to be turned on.",
+            section = displayOverrides,
+            position = 103
+    )
+    default boolean overlaysBelowPlayer() { return false; }
+    @ConfigItem(
+            keyName = "overlaysBelowNpcs",
+            name = "Draw overlays below NPCs",
+            description = "Draws the item overlay underneath nearby NPCs, pets included.<br><br>" +
+                    "Requires the GPU plugin to be turned on.",
+            section = displayOverrides,
+            position = 104
+    )
+    default boolean overlaysBelowNpcs() { return false; }
+    @ConfigItem(
+            keyName = "overlaysBelowNpcLimit",
+            name = "NPCs below overlay",
+            description = "How many of the nearest NPCs to draw the overlay beneath. Each one costs a model " +
+                    "projection every frame, so keep this low if you spend time in crowds.",
+            section = displayOverrides,
+            position = 105
+    )
+    @Range(min = 1, max = 50)
+    default int overlaysBelowNpcLimit() { return 5; }
+    @ConfigItem(
+            keyName = "overlaysBelowObjectsEnabled",
+            name = "Draw overlays below objects",
+            description = "Draws the item overlay underneath the objects listed below.<br><br>" +
+                    "Turn this off to disable them all without clearing the list.<br><br>" +
+                    "Requires the GPU plugin to be turned on.",
+            section = displayOverrides,
+            position = 106
+    )
+    default boolean overlaysBelowObjects() { return true; }
+    @ConfigItem(
+            keyName = "overlaysBelowObjectNames",
+            name = "Objects below overlay",
+            description = "Object names the item overlay is drawn beneath, separated by commas. " +
+                    "Case-insensitive, and matched against the object's full name.<br><br>" +
+                    "Hold SHIFT and right-click an object to add or remove it, or type names here directly.",
+            section = displayOverrides,
+            position = 107
+    )
+    default String overlaysBelowObjectNames() { return ""; }
+    @ConfigItem(keyName = "overlaysBelowObjectNames", name = "", description = "")
+    void setOverlaysBelowObjectNames(String names);
+    @ConfigItem(
             keyName = "lootbeamHeight",
             name = "Lootbeam height",
             description = "Control height of lootbeams.",

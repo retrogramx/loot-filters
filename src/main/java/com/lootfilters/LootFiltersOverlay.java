@@ -7,11 +7,14 @@ import com.lootfilters.model.FontMode;
 import com.lootfilters.model.IconPosition;
 import com.lootfilters.model.PluginTileItem;
 import com.lootfilters.model.ValueDisplayType;
+import com.lootfilters.util.ModelCutout;
 import com.lootfilters.util.TextComponent;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.Value;
 import net.runelite.api.Client;
+import net.runelite.api.GameObject;
+import net.runelite.api.NPC;
 import net.runelite.api.Perspective;
 import net.runelite.api.WorldView;
 import net.runelite.api.gameval.ItemID;
@@ -53,6 +56,8 @@ public class LootFiltersOverlay extends Overlay {
     private static final int DEFAULT_IMAGE_HEIGHT = 32;
     private static final int DEFAULT_IMAGE_WIDTH = 36;
     private static final int MAX_DISTANCE = 24 * 128; // in LocalPoint units
+    // guardrail, not a tuning knob- the allowlist is opt-in, so this only bites if you allowlist a bank booth
+    private static final int MAX_OBJECT_CUTOUTS = 12;
 
     private final Client client;
     private final LootFiltersPlugin plugin;
@@ -83,6 +88,7 @@ public class LootFiltersOverlay extends Overlay {
         var hoveredHighlight = new AtomicInteger(-1);
 
         var player = client.getLocalPlayer();
+        var drewAny = false; // the player cutout is only worth its cost if we actually put something on the canvas
 
         for (var entry : plugin.getTileItemIndex().entrySet()) { // all tile draws have to go first so text is on top
             var tile = entry.getKey();
@@ -93,7 +99,7 @@ public class LootFiltersOverlay extends Overlay {
                 continue;
             }
 
-            highlightTiles(g, tile, entry.getValue());
+            drewAny |= highlightTiles(g, tile, entry.getValue());
         }
         for (var entry : plugin.getTileItemIndex().entrySet()) {
             var tile = entry.getKey();
@@ -126,6 +132,7 @@ public class LootFiltersOverlay extends Overlay {
                 if (textHeight == -1) {
                     continue; // didn't render
                 }
+                drewAny = true;
 
                 if (compactRowPosition >= config.compactRenderRowLength() - 1) {
                     compactRowPosition = 0;
@@ -234,6 +241,7 @@ public class LootFiltersOverlay extends Overlay {
                 }
 
                 text.render(g);
+                drewAny = true;
 
                 if (match.getIcon() != null) {
                     var cacheKey = match.getIcon().getCacheKey(item.getFirstItem());
@@ -249,10 +257,128 @@ public class LootFiltersOverlay extends Overlay {
             }
         }
 
+        // last, so that it cuts out everything this overlay drew above. only works on the GPU renderer- see ModelCutout
+        if (drewAny && client.isGpu()) {
+            if (config.overlaysBelowPlayer()) {
+                ModelCutout.clear(client, g, player);
+            }
+            if (config.overlaysBelowNpcs()) {
+                clearNearbyNpcs(g, player);
+            }
+            if (config.overlaysBelowObjects()) {
+                clearNearbyObjects(g, player);
+            }
+        }
+
         plugin.setHoveredItem(hoveredItem.get());
         plugin.setHoveredHide(hoveredHide.get());
         plugin.setHoveredHighlight(hoveredHighlight.get());
         return null;
+    }
+
+    /**
+     * Cuts the nearest NPCs out of the overlay. Every NPC costs a full model projection and rasterization per frame,
+     * so only the closest few are considered- those are the ones that can realistically overlap an item overlay
+     * anyway, and the cap is what keeps a crowded bank or boss room from tanking the frame time.
+     */
+    private void clearNearbyNpcs(Graphics2D g, Player player) {
+        if (player == null) {
+            return;
+        }
+        var origin = topLevelLocation(player.getLocalLocation());
+        if (origin == null) {
+            return;
+        }
+
+        // items are drawn across world views- see inRenderRange- so the npcs standing on them have to be
+        // gathered the same way, otherwise the cutout silently does nothing aboard a boat.
+        var topLevel = client.getTopLevelWorldView();
+        var candidates = new ArrayList<NPC>();
+        collectNpcsInRange(topLevel, origin, candidates);
+        for (var entity : topLevel.worldEntities()) {
+            var wv = entity.getWorldView();
+            if (wv != null) {
+                collectNpcsInRange(wv, origin, candidates);
+            }
+        }
+
+        candidates.sort((a, b) -> Integer.compare(npcDistance(a, origin), npcDistance(b, origin)));
+
+        var limit = Math.min(config.overlaysBelowNpcLimit(), candidates.size());
+        for (var i = 0; i < limit; i++) {
+            ModelCutout.clear(client, g, candidates.get(i));
+        }
+    }
+
+    /**
+     * Cuts out allowlisted scene objects- a cannon parked on top of a loot pile, typically. The allowlist is opt-in
+     * per object and normally holds one or two entries, but the cap is here so that allowlisting something ubiquitous
+     * cannot quietly cost a model projection per instance per frame.
+     */
+    private void clearNearbyObjects(Graphics2D g, Player player) {
+        var index = plugin.getObjectCutoutIndex();
+        if (index.isEmpty() || player == null) {
+            return;
+        }
+        var origin = topLevelLocation(player.getLocalLocation());
+        if (origin == null) {
+            return;
+        }
+
+        var candidates = new ArrayList<GameObject>();
+        for (var object : index.getObjects()) {
+            if (!isOnRenderedPlane(object) || objectDistance(object, origin) > MAX_DISTANCE) {
+                continue;
+            }
+            candidates.add(object);
+        }
+        candidates.sort((a, b) -> Integer.compare(objectDistance(a, origin), objectDistance(b, origin)));
+
+        var limit = Math.min(MAX_OBJECT_CUTOUTS, candidates.size());
+        for (var i = 0; i < limit; i++) {
+            ModelCutout.clear(client, g, candidates.get(i));
+        }
+    }
+
+    private int objectDistance(GameObject object, LocalPoint origin) {
+        var loc = topLevelLocation(object.getLocalLocation());
+        return loc != null ? loc.distanceTo(origin) : Integer.MAX_VALUE;
+    }
+
+    /**
+     * Only a world view's current plane is drawn. Cutting out something on another floor would punch a hole where
+     * nothing was rendered, showing the scene through the overlay for no reason and burning the cutout budget.
+     */
+    private static boolean isOnRenderedPlane(GameObject object) {
+        var wv = object.getWorldView();
+        return wv != null && object.getPlane() == wv.getPlane();
+    }
+
+    private void collectNpcsInRange(WorldView wv, LocalPoint origin, List<NPC> out) {
+        // no plane filter here: Actor exposes no plane of its own, and getWorldLocation() derives it from the world
+        // view, so any comparison against wv.getPlane() is trivially equal. npcs() only yields the current floor.
+        for (var npc : wv.npcs()) {
+            if (npcDistance(npc, origin) <= MAX_DISTANCE) {
+                out.add(npc);
+            }
+        }
+    }
+
+    /**
+     * Distance from a top-level origin, in top-level coordinates. LocalPoint#distanceTo returns MAX_VALUE across
+     * world views, so both sides have to be normalized before comparing or every npc on a boat sorts last.
+     */
+    private int npcDistance(NPC npc, LocalPoint origin) {
+        var loc = topLevelLocation(npc.getLocalLocation());
+        return loc != null ? loc.distanceTo(origin) : Integer.MAX_VALUE;
+    }
+
+    private LocalPoint topLevelLocation(LocalPoint loc) {
+        if (loc == null || loc.getWorldView() == WorldView.TOPLEVEL) {
+            return loc;
+        }
+        var entity = client.getTopLevelWorldView().worldEntities().byIndex(loc.getWorldView());
+        return entity != null ? entity.transformToMainWorld(loc) : null;
     }
 
     private int renderCompact(DisplayConfig display, Graphics2D g, PluginTileItem item, Tile tile, long count, long quantity,
@@ -481,23 +607,29 @@ public class LootFiltersOverlay extends Overlay {
         g.drawLine(show.x + show.width / 2, show.y + 2, show.x + show.width / 2, show.y + show.height - 2);
     }
 
-    private void highlightTiles(Graphics2D g, Tile tile, List<PluginTileItem> items) {
+    /**
+     * @return whether anything was actually drawn, so the player/npc cutout can skip a frame it would have no
+     * effect on.
+     */
+    private boolean highlightTiles(Graphics2D g, Tile tile, List<PluginTileItem> items) {
         if (tile.getLocalLocation() == null || tile.getPlane() != client.getTopLevelWorldView().getPlane()) {
-            return;
+            return false;
         }
 
+        var drew = false;
         for (var item : items) {
             var match = plugin.getDisplayIndex().get(item);
             if (match.isHighlightTile()) {
-                highlightTile(g, tile, match);
+                drew |= highlightTile(g, tile, match);
             }
         }
+        return drew;
     }
 
-    private void highlightTile(Graphics2D g, Tile tile, DisplayConfig display) {
+    private boolean highlightTile(Graphics2D g, Tile tile, DisplayConfig display) {
         var poly = getCanvasTilePoly(client, tile.getLocalLocation(), tile.getItemLayer().getHeight());
         if (poly == null) {
-            return;
+            return false;
         }
 
         var origStroke = g.getStroke();
@@ -509,6 +641,7 @@ public class LootFiltersOverlay extends Overlay {
             g.fill(poly);
         }
         g.setStroke(origStroke);
+        return true;
     }
 
     private Dimension renderIcon(Graphics2D g, BufferedImageProvider.CacheKey cacheKey, Point textPoint, int yOffset) {

@@ -17,10 +17,13 @@ import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.Tile;
 import net.runelite.api.events.ClientTick;
+import net.runelite.api.events.GameObjectDespawned;
+import net.runelite.api.events.GameObjectSpawned;
 import net.runelite.api.events.ItemDespawned;
 import net.runelite.api.events.ItemQuantityChanged;
 import net.runelite.api.events.ItemSpawned;
 import net.runelite.api.events.MenuEntryAdded;
+import net.runelite.api.events.MenuOpened;
 import net.runelite.api.events.WorldViewUnloaded;
 import net.runelite.client.Notifier;
 import net.runelite.client.audio.AudioPlayer;
@@ -43,13 +46,16 @@ import javax.inject.Inject;
 import javax.swing.SwingUtilities;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import static com.lootfilters.util.TextUtil.toggleCsv;
 import static net.runelite.client.RuneLite.RUNELITE_DIR;
 import static net.runelite.client.util.ColorUtil.colorToHexCode;
 
@@ -100,6 +106,7 @@ public class LootFiltersPlugin extends Plugin {
 	@Inject private LootbeamIndex lootbeamIndex;
 	@Inject private DisplayConfigIndex displayIndex;
 	@Inject private IconIndex iconIndex;
+	@Inject private ObjectCutoutIndex objectCutoutIndex;
 
 	private final MenuEntryComposer menuEntryComposer = new MenuEntryComposer(this);
 
@@ -138,6 +145,43 @@ public class LootFiltersPlugin extends Plugin {
 		queuedChatMessages.add(msg);
 	}
 
+	public boolean isObjectCutoutEnabled(String name) {
+		return objectCutoutNames().contains(name.toLowerCase());
+	}
+
+	public void toggleObjectCutout(String name) {
+		// fires ConfigChanged, which syncs the index
+		config.setOverlaysBelowObjectNames(toggleCsv(config.overlaysBelowObjectNames(), name));
+	}
+
+	private Set<String> objectCutoutNames() {
+		return Arrays.stream(config.overlaysBelowObjectNames().split(","))
+				.map(it -> it.trim().toLowerCase())
+				.filter(it -> !it.isEmpty())
+				.collect(Collectors.toSet());
+	}
+
+	/**
+	 * Resolving object names goes through the client's definition cache, and ConfigChanged can arrive on the EDT when
+	 * the list is edited by hand, so the whole sync runs on the client thread.
+	 */
+	public void syncObjectCutout() {
+		var names = objectCutoutNames();
+		clientThread.invoke(() -> {
+			if (!objectCutoutIndex.setAllowed(names)) {
+				return; // only an added name can uncover objects already standing in the scene
+			}
+			var topLevel = client.getTopLevelWorldView();
+			if (topLevel == null) {
+				return;
+			}
+			objectCutoutIndex.rescan(topLevel);
+			for (var entity : topLevel.worldEntities()) {
+				objectCutoutIndex.rescan(entity.getWorldView());
+			}
+		});
+	}
+
 	public String getItemName(int id) {
 		return itemManager.getItemComposition(id).getName();
 	}
@@ -162,6 +206,7 @@ public class LootFiltersPlugin extends Plugin {
 		}
 
 		initPluginDirectory();
+		syncObjectCutout(); // spawn events for the loaded scene fired before we subscribed
 
 		Migrate_133_140.run(this);
 		Migrate_1105_1106.run(this);
@@ -221,6 +266,10 @@ public class LootFiltersPlugin extends Plugin {
 	public void onConfigChanged(ConfigChanged event) {
 		if (!event.getGroup().equals(CONFIG_GROUP)) {
 			return;
+		}
+
+		if (event.getKey().equals("overlaysBelowObjectNames")) {
+			syncObjectCutout();
 		}
 
 		if (event.getKey().equals(LootFiltersConfig.SHOW_PLUGIN_PANEL)) {
@@ -351,11 +400,30 @@ public class LootFiltersPlugin extends Plugin {
 		lootbeamIndex.remove(event.getWorldView());
 		displayIndex.remove(event.getWorldView());
 		iconIndex.remove(event.getWorldView());
+		objectCutoutIndex.remove(event.getWorldView());
+	}
+
+	// the client replays a spawn for every object in the scene after each map load, so these two handlers keep the
+	// cutout index complete without ever scanning. tearing down the old scene posts no despawns, which is why
+	// onWorldViewUnloaded above is load-bearing rather than belt-and-braces.
+	@Subscribe
+	public void onGameObjectSpawned(GameObjectSpawned event) {
+		objectCutoutIndex.put(event.getGameObject());
+	}
+
+	@Subscribe
+	public void onGameObjectDespawned(GameObjectDespawned event) {
+		objectCutoutIndex.remove(event.getGameObject());
 	}
 
 	@Subscribe
 	private void onMenuEntryAdded(MenuEntryAdded event) {
 		menuEntryComposer.onMenuEntryAdded(event.getMenuEntry());
+	}
+
+	@Subscribe
+	public void onMenuOpened(MenuOpened event) {
+		menuEntryComposer.onMenuOpened(event.getMenuEntries());
 	}
 
 	@Subscribe
@@ -394,6 +462,7 @@ public class LootFiltersPlugin extends Plugin {
 		lootbeamIndex.clear();
 		displayIndex.clear();
 		iconIndex.clear();
+		objectCutoutIndex.clear();
 	}
 
 	private void resetDisplay() {
