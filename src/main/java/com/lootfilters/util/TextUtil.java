@@ -57,32 +57,32 @@ public class TextUtil {
                 .replaceAll("\r", "\n");
     }
 
-    // these all trim, because a hand-typed list is written "a, b" and the padded entries would otherwise defeat
-    // both distinct() and the removal comparison- leaving an entry that can never be un-toggled.
+    /**
+     * Entries of a comma-separated config list, trimmed and with blanks dropped. A hand-typed list is written "a, b",
+     * and the padding would otherwise defeat both distinct() and the removal comparison- leaving an entry that can
+     * never be un-toggled.
+     */
+    public static Stream<String> parseCsv(String csv) {
+        return Arrays.stream(csv.split(","))
+                .map(String::trim)
+                .filter(it -> !it.isEmpty());
+    }
+
     public static String setCsv(String csv, String value) {
-        if (csv.isBlank()) {
-            return value.trim();
-        }
-        return Stream.concat(Arrays.stream(csv.split(",")), Stream.of(value))
-                .map(it -> it.trim().toLowerCase())
-                .filter(it -> !it.isEmpty())
+        return Stream.concat(parseCsv(csv), Stream.of(value.trim()))
+                .map(String::toLowerCase)
                 .distinct()
                 .collect(Collectors.joining(","));
     }
 
     public static String unsetCsv(String csv, String value) {
-        if (csv.isBlank()) {
-            return "";
-        }
-        return Arrays.stream(csv.split(","))
-                .map(String::trim)
-                .filter(it -> !it.isEmpty())
+        return parseCsv(csv)
                 .filter(it -> !it.equalsIgnoreCase(value.trim()))
                 .collect(Collectors.joining(","));
     }
 
     public static String toggleCsv(String csv, String item) {
-        if (Arrays.stream(csv.split(",")).anyMatch(it -> it.trim().equalsIgnoreCase(item))) {
+        if (parseCsv(csv).anyMatch(it -> it.equalsIgnoreCase(item.trim()))) {
             return unsetCsv(csv, item);
         } else {
             return setCsv(csv, item);

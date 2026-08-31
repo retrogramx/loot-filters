@@ -20,6 +20,7 @@ import java.util.stream.Stream;
 
 import static com.lootfilters.util.CollectionUtil.findBounds;
 import static com.lootfilters.util.TextUtil.abbreviate;
+import static com.lootfilters.util.TextUtil.toggleCsv;
 import static net.runelite.client.util.ColorUtil.colorTag;
 import static net.runelite.client.util.ColorUtil.wrapWithColorTag;
 
@@ -74,13 +75,15 @@ public class MenuEntryComposer {
                 continue;
             }
 
-            var name = objectName(object.getId());
+            var index = plugin.getObjectCutoutIndex();
+            var name = index.nameOf(object.getId());
             if (name.isEmpty()) {
                 continue; // nothing sensible to put in the allowlist
             }
-            var below = plugin.isObjectCutoutEnabled(name);
+            var below = index.isAllowed(name);
             Consumer<MenuEntry> onClick = e -> {
-                plugin.toggleObjectCutout(name);
+                var config = plugin.getConfig();
+                config.setOverlaysBelowObjectNames(toggleCsv(config.overlaysBelowObjectNames(), name));
                 plugin.addChatMessage("Item overlay will draw " + (below ? "above " : "below ") + name + ".");
             };
 
@@ -99,9 +102,6 @@ public class MenuEntryComposer {
      * world-view-aware version of the same lookup.
      */
     private GameObject findGameObject(MenuEntry entry) {
-        if (!isSceneObject(entry.getType())) {
-            return null;
-        }
         var wv = plugin.getClient().getWorldView(entry.getWorldViewId());
         if (wv == null || wv.getScene() == null) {
             return null;
@@ -139,41 +139,8 @@ public class MenuEntryComposer {
         if (baseId == menuId) {
             return true;
         }
-        var composition = plugin.getClient().getObjectDefinition(baseId);
-        if (composition == null || composition.getImpostorIds() == null) {
-            return false; // getImpostor() throws when there are no impostor ids
-        }
-        var impostor = composition.getImpostor();
+        var impostor = ObjectCutoutIndex.impostorOf(plugin.getClient().getObjectDefinition(baseId));
         return impostor != null && impostor.getId() == menuId;
-    }
-
-    private String objectName(int id) {
-        var composition = plugin.getClient().getObjectDefinition(id);
-        if (composition == null) {
-            return "object";
-        }
-        if (composition.getImpostorIds() != null) {
-            var impostor = composition.getImpostor();
-            if (impostor != null) {
-                composition = impostor;
-            }
-        }
-        var name = composition.getName();
-        return name == null || name.isBlank() || name.equals("null") ? "" : name;
-    }
-
-    private static boolean isSceneObject(MenuAction type) {
-        switch (type) {
-            case GAME_OBJECT_FIRST_OPTION:
-            case GAME_OBJECT_SECOND_OPTION:
-            case GAME_OBJECT_THIRD_OPTION:
-            case GAME_OBJECT_FOURTH_OPTION:
-            case GAME_OBJECT_FIFTH_OPTION:
-            case EXAMINE_OBJECT:
-                return true;
-            default:
-                return false;
-        }
     }
 
     public void onClientTick() { // sort -> collapse

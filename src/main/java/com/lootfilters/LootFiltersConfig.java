@@ -351,15 +351,15 @@ public interface LootFiltersConfig extends Config {
     @ConfigItem(
             keyName = "overlaysBelowNpcLimit",
             name = "NPCs below overlay",
-            description = "How many of the nearest NPCs to draw the overlay beneath. Each one costs a model " +
-                    "projection every frame, so keep this low if you spend time in crowds.",
+            description = "How many of the nearest NPCs to draw the overlay beneath. Each one is projected and " +
+                    "rasterized every frame, which is the dominant cost of this feature, so keep it low.",
             section = displayOverrides,
             position = 105
     )
-    @Range(min = 1, max = 50)
+    @Range(min = 1, max = 15)
     default int overlaysBelowNpcLimit() { return 5; }
     @ConfigItem(
-            keyName = "overlaysBelowObjectsEnabled",
+            keyName = "overlaysBelowObjects",
             name = "Draw overlays below objects",
             description = "Draws the item overlay underneath the objects listed below.<br><br>" +
                     "Turn this off to disable them all without clearing the list.<br><br>" +
@@ -368,8 +368,9 @@ public interface LootFiltersConfig extends Config {
             position = 106
     )
     default boolean overlaysBelowObjects() { return true; }
+    String OVERLAYS_BELOW_OBJECT_NAMES = "overlaysBelowObjectNames";
     @ConfigItem(
-            keyName = "overlaysBelowObjectNames",
+            keyName = OVERLAYS_BELOW_OBJECT_NAMES,
             name = "Objects below overlay",
             description = "Object names the item overlay is drawn beneath, separated by commas. " +
                     "Case-insensitive, and matched against the object's full name.<br><br>" +
@@ -378,7 +379,7 @@ public interface LootFiltersConfig extends Config {
             position = 107
     )
     default String overlaysBelowObjectNames() { return ""; }
-    @ConfigItem(keyName = "overlaysBelowObjectNames", name = "", description = "")
+    @ConfigItem(keyName = OVERLAYS_BELOW_OBJECT_NAMES, name = "", description = "")
     void setOverlaysBelowObjectNames(String names);
     @ConfigItem(
             keyName = "lootbeamHeight",

@@ -13,6 +13,16 @@ public class TextUtilCsvTest {
         assertEquals("bones", setCsv("", "bones"));
     }
 
+    /**
+     * The first entry has to normalize like every later one. An early-return for the empty case skipped the
+     * lowercasing, so a list would read "Bones,coins" depending only on insertion order.
+     */
+    @Test
+    public void normalizesTheFirstEntryToo() {
+        assertEquals("bones", setCsv("", "Bones"));
+        assertEquals("dwarf multicannon", setCsv("", "  Dwarf Multicannon  "));
+    }
+
     @Test
     public void appendsAndLowercases() {
         assertEquals("bones,coins", setCsv("bones", "Coins"));

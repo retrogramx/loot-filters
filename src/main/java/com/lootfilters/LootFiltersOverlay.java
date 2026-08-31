@@ -258,7 +258,7 @@ public class LootFiltersOverlay extends Overlay {
         }
 
         // last, so that it cuts out everything this overlay drew above. only works on the GPU renderer- see ModelCutout
-        if (drewAny && client.isGpu()) {
+        if (drewAny && player != null && client.isGpu()) {
             if (config.overlaysBelowPlayer()) {
                 ModelCutout.clear(client, g, player);
             }
@@ -282,9 +282,6 @@ public class LootFiltersOverlay extends Overlay {
      * anyway, and the cap is what keeps a crowded bank or boss room from tanking the frame time.
      */
     private void clearNearbyNpcs(Graphics2D g, Player player) {
-        if (player == null) {
-            return;
-        }
         var origin = topLevelLocation(player.getLocalLocation());
         if (origin == null) {
             return;
@@ -302,7 +299,7 @@ public class LootFiltersOverlay extends Overlay {
             }
         }
 
-        candidates.sort((a, b) -> Integer.compare(npcDistance(a, origin), npcDistance(b, origin)));
+        candidates.sort((a, b) -> Integer.compare(distanceFrom(a.getLocalLocation(), origin), distanceFrom(b.getLocalLocation(), origin)));
 
         var limit = Math.min(config.overlaysBelowNpcLimit(), candidates.size());
         for (var i = 0; i < limit; i++) {
@@ -317,7 +314,7 @@ public class LootFiltersOverlay extends Overlay {
      */
     private void clearNearbyObjects(Graphics2D g, Player player) {
         var index = plugin.getObjectCutoutIndex();
-        if (index.isEmpty() || player == null) {
+        if (index.isEmpty()) {
             return;
         }
         var origin = topLevelLocation(player.getLocalLocation());
@@ -327,12 +324,12 @@ public class LootFiltersOverlay extends Overlay {
 
         var candidates = new ArrayList<GameObject>();
         for (var object : index.getObjects()) {
-            if (!isOnRenderedPlane(object) || objectDistance(object, origin) > MAX_DISTANCE) {
+            if (!isOnRenderedPlane(object) || distanceFrom(object.getLocalLocation(), origin) > MAX_DISTANCE) {
                 continue;
             }
             candidates.add(object);
         }
-        candidates.sort((a, b) -> Integer.compare(objectDistance(a, origin), objectDistance(b, origin)));
+        candidates.sort((a, b) -> Integer.compare(distanceFrom(a.getLocalLocation(), origin), distanceFrom(b.getLocalLocation(), origin)));
 
         var limit = Math.min(MAX_OBJECT_CUTOUTS, candidates.size());
         for (var i = 0; i < limit; i++) {
@@ -340,10 +337,7 @@ public class LootFiltersOverlay extends Overlay {
         }
     }
 
-    private int objectDistance(GameObject object, LocalPoint origin) {
-        var loc = topLevelLocation(object.getLocalLocation());
-        return loc != null ? loc.distanceTo(origin) : Integer.MAX_VALUE;
-    }
+
 
     /**
      * Only a world view's current plane is drawn. Cutting out something on another floor would punch a hole where
@@ -358,7 +352,7 @@ public class LootFiltersOverlay extends Overlay {
         // no plane filter here: Actor exposes no plane of its own, and getWorldLocation() derives it from the world
         // view, so any comparison against wv.getPlane() is trivially equal. npcs() only yields the current floor.
         for (var npc : wv.npcs()) {
-            if (npcDistance(npc, origin) <= MAX_DISTANCE) {
+            if (distanceFrom(npc.getLocalLocation(), origin) <= MAX_DISTANCE) {
                 out.add(npc);
             }
         }
@@ -368,9 +362,9 @@ public class LootFiltersOverlay extends Overlay {
      * Distance from a top-level origin, in top-level coordinates. LocalPoint#distanceTo returns MAX_VALUE across
      * world views, so both sides have to be normalized before comparing or every npc on a boat sorts last.
      */
-    private int npcDistance(NPC npc, LocalPoint origin) {
-        var loc = topLevelLocation(npc.getLocalLocation());
-        return loc != null ? loc.distanceTo(origin) : Integer.MAX_VALUE;
+    private int distanceFrom(LocalPoint loc, LocalPoint origin) {
+        var top = topLevelLocation(loc);
+        return top != null ? top.distanceTo(origin) : Integer.MAX_VALUE;
     }
 
     private LocalPoint topLevelLocation(LocalPoint loc) {
@@ -716,21 +710,11 @@ public class LootFiltersOverlay extends Overlay {
             return pLoc.distanceTo(tLoc) <= MAX_DISTANCE;
         }
 
-        if (pLoc.getWorldView() != WorldView.TOPLEVEL) {
-            pLoc = toTopLevel(client, pLoc);
-        }
-        if (tLoc.getWorldView() != WorldView.TOPLEVEL) {
-            tLoc = toTopLevel(client, tLoc);
-        }
-        return pLoc.distanceTo(tLoc) <= MAX_DISTANCE;
+        var pTop = topLevelLocation(pLoc);
+        var tTop = topLevelLocation(tLoc);
+        return pTop != null && tTop != null && pTop.distanceTo(tTop) <= MAX_DISTANCE;
     }
 
-    private static LocalPoint toTopLevel(Client client, LocalPoint loc) {
-        return client.getTopLevelWorldView()
-                .worldEntities()
-                .byIndex(loc.getWorldView())
-                .transformToMainWorld(loc);
-    }
 
     private static Point getCanvasImageLocation(@Nonnull Client client, @Nonnull LocalPoint localLocation, @Nonnull BufferedImage image, int zOffset) {
         var point = Perspective.getCanvasImageLocation(client, localLocation, image, zOffset);

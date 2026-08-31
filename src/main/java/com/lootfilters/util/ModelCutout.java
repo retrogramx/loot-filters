@@ -75,10 +75,9 @@ public final class ModelCutout {
         if (actor == null) {
             return;
         }
-        var model = actor.getModel(); // Renderable#getModel is not @Nonnull; unloaded models come back null
         var lp = actor.getLocalLocation();
         var wv = actor.getWorldView();
-        if (model == null || lp == null || wv == null) {
+        if (lp == null || wv == null) {
             return;
         }
         // getFootprintTileHeight indexes the tile arrays unguarded, so this bounds check is load-bearing. Sized off
@@ -86,6 +85,11 @@ public final class ModelCutout {
         var sceneX = lp.getSceneX();
         var sceneY = lp.getSceneY();
         if (sceneX < 0 || sceneY < 0 || sceneX >= wv.getSizeX() || sceneY >= wv.getSizeY()) {
+            return;
+        }
+
+        var model = actor.getModel(); // Renderable#getModel is not @Nonnull; unloaded models come back null
+        if (model == null) {
             return;
         }
 
@@ -126,10 +130,6 @@ public final class ModelCutout {
     private static void clear(Client client, Graphics2D g, Model model, WorldView wv,
                               int localX, int localY, int localZ, int orientation) {
         var vertexCount = model.getVerticesCount();
-        if (vertexCount == 0) {
-            return;
-        }
-
         var x2d = new int[vertexCount];
         var y2d = new int[vertexCount];
         // Model space is y-up while modelToCanvas expects z-up, hence passing z where y is declared. Core does the
@@ -189,7 +189,7 @@ public final class ModelCutout {
         }
 
         g.setComposite(origComposite);
-        if (origAntialias != null) {
+        if (origAntialias != null) { // setRenderingHint rejects a null value
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, origAntialias);
         }
     }

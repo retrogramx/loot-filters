@@ -46,16 +46,13 @@ import javax.inject.Inject;
 import javax.swing.SwingUtilities;
 import java.io.File;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-import static com.lootfilters.util.TextUtil.toggleCsv;
 import static net.runelite.client.RuneLite.RUNELITE_DIR;
 import static net.runelite.client.util.ColorUtil.colorToHexCode;
 
@@ -145,41 +142,12 @@ public class LootFiltersPlugin extends Plugin {
 		queuedChatMessages.add(msg);
 	}
 
-	public boolean isObjectCutoutEnabled(String name) {
-		return objectCutoutNames().contains(name.toLowerCase());
-	}
-
-	public void toggleObjectCutout(String name) {
-		// fires ConfigChanged, which syncs the index
-		config.setOverlaysBelowObjectNames(toggleCsv(config.overlaysBelowObjectNames(), name));
-	}
-
-	private Set<String> objectCutoutNames() {
-		return Arrays.stream(config.overlaysBelowObjectNames().split(","))
-				.map(it -> it.trim().toLowerCase())
-				.filter(it -> !it.isEmpty())
-				.collect(Collectors.toSet());
-	}
-
 	/**
 	 * Resolving object names goes through the client's definition cache, and ConfigChanged can arrive on the EDT when
-	 * the list is edited by hand, so the whole sync runs on the client thread.
+	 * the list is edited by hand, so the rebuild runs on the client thread.
 	 */
-	public void syncObjectCutout() {
-		var names = objectCutoutNames();
-		clientThread.invoke(() -> {
-			if (!objectCutoutIndex.setAllowed(names)) {
-				return; // only an added name can uncover objects already standing in the scene
-			}
-			var topLevel = client.getTopLevelWorldView();
-			if (topLevel == null) {
-				return;
-			}
-			objectCutoutIndex.rescan(topLevel);
-			for (var entity : topLevel.worldEntities()) {
-				objectCutoutIndex.rescan(entity.getWorldView());
-			}
-		});
+	private void resetObjectCutout() {
+		clientThread.invoke(() -> objectCutoutIndex.reset(this));
 	}
 
 	public String getItemName(int id) {
@@ -206,7 +174,7 @@ public class LootFiltersPlugin extends Plugin {
 		}
 
 		initPluginDirectory();
-		syncObjectCutout(); // spawn events for the loaded scene fired before we subscribed
+		resetObjectCutout(); // spawn events for the loaded scene fired before we subscribed
 
 		Migrate_133_140.run(this);
 		Migrate_1105_1106.run(this);
@@ -268,8 +236,8 @@ public class LootFiltersPlugin extends Plugin {
 			return;
 		}
 
-		if (event.getKey().equals("overlaysBelowObjectNames")) {
-			syncObjectCutout();
+		if (event.getKey().equals(LootFiltersConfig.OVERLAYS_BELOW_OBJECT_NAMES)) {
+			resetObjectCutout();
 		}
 
 		if (event.getKey().equals(LootFiltersConfig.SHOW_PLUGIN_PANEL)) {

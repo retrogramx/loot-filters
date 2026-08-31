@@ -1,6 +1,7 @@
 package com.lootfilters.debug;
 
 import com.lootfilters.LootbeamIndex;
+import com.lootfilters.ObjectCutoutIndex;
 import com.lootfilters.TileItemIndex;
 import com.lootfilters.model.DisplayConfigIndex;
 import net.runelite.client.ui.overlay.Overlay;
@@ -19,18 +20,21 @@ public class LootFiltersDebugOverlay extends Overlay {
     private final TileItemIndex tileItemIndex;
     private final DisplayConfigIndex displayConfigIndex;
     private final LootbeamIndex lootbeamIndex;
+    private final ObjectCutoutIndex objectCutoutIndex;
 
     @Inject
     public LootFiltersDebugOverlay(
             LootFiltersDebugConfig config,
             TileItemIndex tileItemIndex,
             DisplayConfigIndex displayConfigIndex,
-            LootbeamIndex lootbeamIndex
+            LootbeamIndex lootbeamIndex,
+            ObjectCutoutIndex objectCutoutIndex
     ) {
         this.config = config;
         this.tileItemIndex = tileItemIndex;
         this.displayConfigIndex = displayConfigIndex;
         this.lootbeamIndex = lootbeamIndex;
+        this.objectCutoutIndex = objectCutoutIndex;
 
         setPosition(OverlayPosition.DYNAMIC);
         setLayer(OverlayLayer.ABOVE_WIDGETS);
@@ -69,11 +73,12 @@ public class LootFiltersDebugOverlay extends Overlay {
             screenY += 16;
         }
         g.setColor(DEBUG_BG);
-        g.fillRect(0, 18, 96, 64);
+        g.fillRect(0, 18, 96, 80);
         g.setColor(Color.WHITE);
         g.drawString("items: " + itemCount + "," + tileItemIndex.pointIndexSize(), 0, 32);
         g.drawString("displays: " + displayConfigIndex.size(), 0, 64);
         g.drawString("lootbeams: " + lootbeamIndex.size(), 0, 48);
+        g.drawString("cutouts: " + objectCutoutIndex.size(), 0, 80);
 
         return null;
     }

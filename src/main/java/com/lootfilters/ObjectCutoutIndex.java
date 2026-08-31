@@ -2,86 +2,85 @@ package com.lootfilters;
 
 import net.runelite.api.Client;
 import net.runelite.api.GameObject;
+import net.runelite.api.ObjectComposition;
 import net.runelite.api.Tile;
 import net.runelite.api.WorldView;
 
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+
+import static com.lootfilters.util.TextUtil.parseCsv;
 
 /**
  * The allowlisted scene objects currently loaded, so the overlay can cut them out of the item overlay without
  * walking the scene every frame.
  * <p>
  * This is fed by spawn/despawn events rather than scanned. After every map load the client replays a spawn event for
- * every object in the new scene, so an event-driven index is complete by construction. A scan is only needed on
- * startup, where those events fired before we subscribed, and when the allowlist GAINS a name, which can uncover
- * objects already standing in the scene.
+ * every object in the new scene, so an event-driven index is complete by construction. A full walk is only needed
+ * when the allowlist itself changes, which is what {@link #reset} does.
  * <p>
  * Unlike {@link TileItemIndex} this is a flat list, not keyed by tile- nothing ever looks an occluding object up by
  * tile, and the expected population is a handful of entries.
  * <p>
- * Everything here must run on the client thread; resolving an object name goes through the client's definition cache.
+ * Everything here runs on the client thread; resolving an object name goes through the client's definition cache.
  */
 @Singleton
 public class ObjectCutoutIndex {
+    // reached from put() on the spawn-event path, which has no plugin handle, hence the injection
     @Inject private Client client;
 
     private final List<GameObject> objects = new ArrayList<>();
     private Set<String> allowedNames = Set.of();
-    /**
-     * Whether each object id resolves to an allowlisted name. put() runs tens of thousands of times per map load and
-     * a composition lookup on each would be a visible hitch, so every distinct id is classified once and remembered.
-     * Cleared whenever the allowlist changes.
-     */
-    private final Map<Integer, Boolean> idAllowed = new HashMap<>();
 
     public List<GameObject> getObjects() {
         return objects;
+    }
+
+    public int size() {
+        return objects.size();
     }
 
     public boolean isEmpty() {
         return objects.isEmpty();
     }
 
-    public boolean isAllowed(int id) {
-        if (allowedNames.isEmpty()) {
-            return false;
-        }
-        var cached = idAllowed.get(id);
-        if (cached != null) {
-            return cached;
-        }
-        var allowed = allowedNames.contains(nameOf(id));
-        idAllowed.put(id, allowed);
-        return allowed;
+    public boolean isAllowed(String name) {
+        return name != null && allowedNames.contains(name.toLowerCase());
     }
 
     /**
-     * @return the object's name lowercased, or "" when it has none. Multilocs are resolved through their impostor so
-     * that the name matches what the player sees in the menu.
+     * What an object is called, lowercased, or "" when it has no usable name. This is the single definition: the menu
+     * writes this string into the allowlist and the index matches against it, so the two sides cannot disagree.
      */
-    private String nameOf(int id) {
-        var composition = client.getObjectDefinition(id);
+    public String nameOf(int id) {
+        var composition = impostorOf(client.getObjectDefinition(id));
         if (composition == null) {
             return "";
         }
-        if (composition.getImpostorIds() != null) {
-            var impostor = composition.getImpostor(); // throws if impostorIds is null, hence the guard above
-            if (impostor != null) {
-                composition = impostor;
-            }
-        }
         var name = composition.getName();
-        return name == null || name.equals("null") ? "" : name.toLowerCase();
+        return name == null || name.isBlank() || name.equals("null") ? "" : name.toLowerCase();
+    }
+
+    /**
+     * Resolves a multiloc to whatever the player's state says it currently transmogrifies into. getImpostor() throws
+     * when there are no impostor ids, hence the guard.
+     */
+    public static ObjectComposition impostorOf(ObjectComposition composition) {
+        if (composition == null || composition.getImpostorIds() == null) {
+            return composition;
+        }
+        var impostor = composition.getImpostor();
+        return impostor != null ? impostor : composition;
     }
 
     public void put(GameObject object) {
-        if (object == null || !isAllowed(object.getId())) {
+        // the empty-allowlist check comes first so that users who never touch the feature pay one field read per
+        // spawn, and never a composition lookup
+        if (object == null || allowedNames.isEmpty() || !isAllowed(nameOf(object.getId()))) {
             return;
         }
         // the client stores one GameObject into every tile it covers, so a scan offers a 3x3 cannon nine times.
@@ -107,50 +106,44 @@ public class ObjectCutoutIndex {
 
     public void clear() {
         objects.clear();
-        idAllowed.clear();
-        // the plugin object survives a disable/enable cycle, so the allowlist has to go too. otherwise setAllowed
-        // sees an unchanged list on the next startUp, reports nothing added, and skips the rescan that would have
-        // rebuilt this from the live scene.
         allowedNames = Set.of();
     }
 
     /**
-     * @return whether a rescan is needed. Only a name the allowlist did not already have can uncover objects already
-     * standing in the scene; a removal is serviced here for free.
+     * Rebuilds from the configured allowlist. The scene walk costs roughly a millisecond, which is fine for the two
+     * things that trigger it- plugin start, and the user editing the list- and is the same walk the client itself
+     * performs on every loading screen.
      */
-    public boolean setAllowed(Set<String> names) {
-        var added = !allowedNames.containsAll(names);
+    public void reset(LootFiltersPlugin plugin) {
+        clear();
+        allowedNames = parseCsv(plugin.getConfig().overlaysBelowObjectNames())
+                .map(String::toLowerCase)
+                .collect(Collectors.toSet());
+        if (allowedNames.isEmpty()) {
+            return;
+        }
 
-        allowedNames = names;
-        idAllowed.clear(); // a name change can flip any id's verdict in either direction
-        objects.removeIf(it -> !isAllowed(it.getId()));
-        return added;
+        var topLevel = plugin.getClient().getTopLevelWorldView();
+        if (topLevel == null) {
+            return;
+        }
+        rescan(topLevel);
+        for (var entity : topLevel.worldEntities()) {
+            rescan(entity.getWorldView());
+        }
     }
 
-    /**
-     * Walks a whole world view and indexes everything allowlisted. Costs roughly a millisecond, which is fine as a
-     * one-off on startup or a right-click, and is the same walk the client itself does on every loading screen.
-     */
-    public void rescan(WorldView worldView) {
-        if (allowedNames.isEmpty() || worldView == null) {
+    private void rescan(WorldView worldView) {
+        if (worldView == null || worldView.getScene() == null) {
             return;
         }
-        var scene = worldView.getScene();
-        if (scene == null) {
-            return;
-        }
-
-        for (Tile[][] plane : scene.getTiles()) {
+        for (Tile[][] plane : worldView.getScene().getTiles()) {
             for (Tile[] column : plane) {
                 for (var tile : column) {
-                    if (tile == null) {
+                    if (tile == null || tile.getGameObjects() == null) {
                         continue;
                     }
-                    var gameObjects = tile.getGameObjects(); // allocates- fine for a one-off, not per frame
-                    if (gameObjects == null) {
-                        continue;
-                    }
-                    for (var object : gameObjects) {
+                    for (var object : tile.getGameObjects()) {
                         put(object);
                     }
                 }
